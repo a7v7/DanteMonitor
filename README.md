@@ -65,7 +65,7 @@ ASIO support is optional and needs the [Steinberg ASIO SDK](https://www.steinber
 ```
 cmake -S . -B build -DASIOSDK_DIR=C:/dev/ASIOSDK
 ```
-The SDK is licensed under either GPLv3 or Steinberg's proprietary license. Choose one before distributing a build that includes ASIO.
+The SDK is dual-licensed; this project uses it under GPLv3.
 
 Unit test for the drift/FIFO core. It runs on any host and simulates ±25…1000 ppm drift with mismatched periods and scheduling jitter:
 ```
@@ -87,3 +87,11 @@ Compile with `-DDM_DEBUG` to write a per-frame `dm_debug.log` (FIFO fill, target
 | `res/` | Icon, manifest (common controls v6, DPI aware), version info |
 | `docs/` | Signal flow drawing used in this README |
 | `miniaudio.h` | miniaudio 0.11.25 (public domain / MIT-0) |
+
+## License
+
+Copyright (C) 2026 Anthony Verbeck
+
+Dante Monitor is licensed under the GNU General Public License, version 3. See [LICENSE](LICENSE). If you distribute a built exe, you must also make its source available under the same license.
+
+`miniaudio.h` is by David Reid and keeps its own license (public domain or MIT-0), given at the end of that file.
