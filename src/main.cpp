@@ -1,11 +1,12 @@
 // Dante Monitor - listen to two Dante Virtual Soundcard receive channels on
 // any Windows playback device (headphones, USB interface, laptop speakers).
 //
-// DVS runs in WDM mode; both sides are opened through WASAPI shared mode via
-// miniaudio. A PI-controlled Hermite resampler (monitor_core.h) absorbs the
+// Each side is opened either through WASAPI shared mode via miniaudio (DVS in
+// WDM mode) or, when built with the ASIO SDK (DM_ASIO), through an ASIO driver
+// (DVS in ASIO mode, see asio_device.h). A PI-controlled Hermite resampler (monitor_core.h) absorbs the
 // clock difference between the Dante network and the playback device.
 //
-// Plain Win32, no dependencies beyond miniaudio.h.
+// Plain Win32, no dependencies beyond miniaudio.h and, optionally, the ASIO SDK.
 
 #ifndef UNICODE
 #define UNICODE
@@ -33,6 +34,9 @@
 #include "../miniaudio.h"
 
 #include "monitor_core.h"
+#ifdef DM_ASIO
+#include "asio_device.h"
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -129,6 +133,15 @@ static const LatencyPreset kLatency[] = {
     {L"Safe latency",   20, 10.0, 1.0},
 };
 
+// One entry of the input or output list.
+struct DeviceItem {
+    std::wstring name;
+    bool isDefault = false;
+    bool asio = false;
+    ma_device_id id{};       // WASAPI
+    CLSID clsid{};           // ASIO
+};
+
 struct Engine {
     ma_context ctx{};
     bool ctxOk = false;
@@ -151,6 +164,14 @@ struct Engine {
     uint32_t channels = 0, sampleRate = 0;
     uint32_t capPeriod = 0, pbPeriod = 0; // frames at capture rate
     HWND notifyWnd = nullptr;
+    WPARAM generation = 0;                // tags ASIO restart requests; stale ones are ignored
+
+#ifdef DM_ASIO
+    AsioDevice asioIn{AsioDevice::Input}, asioOut{AsioDevice::Output};
+    std::vector<float> outScratch;        // ASIO playback thread only
+    uint64_t seenCap = 0, seenPb = 0;     // stall watchdog, UI thread only
+    double seenCapT = 0, seenPbT = 0;
+#endif
 
     bool InitContext() {
         ma_backend backends[] = {ma_backend_wasapi};
@@ -159,38 +180,46 @@ struct Engine {
         return ctxOk;
     }
 
+    // Shared capture path. fetch(dst, first, m, l, r) writes m interleaved
+    // stereo frames, starting at input frame `first`, from channels l and r.
+    template <class Fetch> void Capture(uint32_t n, Fetch fetch) {
+        const uint32_t ch = channels;
+        int l = chL.load(std::memory_order_relaxed);
+        int r = chR.load(std::memory_order_relaxed);
+        if (l < 0 || (uint32_t)l >= ch) l = 0;
+        if (r < 0 || (uint32_t)r >= ch) r = ch > 1 ? 1 : 0;
+        if (mono.load(std::memory_order_relaxed)) r = l;
+        const double now = NowSec();
+        float pl = 0, pr = 0;
+        uint32_t done = 0;
+        const uint32_t chunk = (uint32_t)(scratch.size() / 2);
+        while (done < n) {
+            uint32_t m = std::min(chunk, n - done);
+            float* dst = scratch.data();
+            fetch(dst, done, m, l, r);
+            for (uint32_t i = 0; i < m; ++i) {
+                pl = std::max(pl, std::fabs(dst[i * 2]));
+                pr = std::max(pr, std::fabs(dst[i * 2 + 1]));
+            }
+            ring.write(dst, m, now);
+            done += m;
+        }
+        capFrames.fetch_add(n, std::memory_order_relaxed);
+        peakL.push(pl);
+        peakR.push(pr);
+    }
+
     static void OnCapture(ma_device* d, void*, const void* in, ma_uint32 n) {
         Engine* e = (Engine*)d->pUserData;
         const float* src = (const float*)in;
         const uint32_t ch = e->channels;
-        int l = e->chL.load(std::memory_order_relaxed);
-        int r = e->chR.load(std::memory_order_relaxed);
-        if (l < 0 || (uint32_t)l >= ch) l = 0;
-        if (r < 0 || (uint32_t)r >= ch) r = ch > 1 ? 1 : 0;
-        const bool mono = e->mono.load(std::memory_order_relaxed);
-        const double now = NowSec();
-        float pl = 0, pr = 0;
-        uint32_t done = 0;
-        const uint32_t chunk = (uint32_t)(e->scratch.size() / 2);
-        while (done < n) {
-            uint32_t m = std::min(chunk, n - done);
-            float* dst = e->scratch.data();
-            for (uint32_t i = 0; i < m; ++i) {
-                const float* f = src + size_t(done + i) * ch;
-                float a = f[l];
-                float b = mono ? a : f[r];
-                dst[i * 2] = a;
-                dst[i * 2 + 1] = b;
-                a = std::fabs(a); b = std::fabs(b);
-                if (a > pl) pl = a;
-                if (b > pr) pr = b;
+        e->Capture(n, [=](float* dst, uint32_t first, uint32_t m, int l, int r) {
+            const float* f = src + size_t(first) * ch;
+            for (uint32_t i = 0; i < m; ++i, f += ch) {
+                dst[i * 2] = f[l];
+                dst[i * 2 + 1] = f[r];
             }
-            e->ring.write(dst, m, now);
-            done += m;
-        }
-        e->capFrames.fetch_add(n, std::memory_order_relaxed);
-        e->peakL.push(pl);
-        e->peakR.push(pr);
+        });
     }
 
     static void OnPlayback(ma_device* d, void* out, const void*, ma_uint32 n) {
@@ -205,21 +234,71 @@ struct Engine {
             PostMessageW(e->notifyWnd, WM_APP_DEVICE_STOPPED, 0, 0);
     }
 
+#ifdef DM_ASIO
+    static void OnAsioIn(void* user, void* const* bufs, uint32_t n) {
+        Engine* e = (Engine*)user;
+        e->Capture(n, [=](float* dst, uint32_t first, uint32_t m, int l, int r) {
+            const int c[2] = {l, r};
+            for (int k = 0; k < 2; ++k) {
+                const PcmFormat f = e->asioIn.format(c[k]);
+                PcmToFloat(f, (const char*)bufs[c[k]] + first * PcmBytes(f), dst + k, 2, m);
+            }
+        });
+    }
+
+    static void OnAsioOut(void* user, void* const* bufs, uint32_t n) {
+        Engine* e = (Engine*)user;
+        float* tmp = e->outScratch.data();
+        e->pbFrames.fetch_add(n, std::memory_order_relaxed);
+        e->rs.process(e->ring, tmp, n, e->gain.load(std::memory_order_relaxed), NowSec());
+        for (uint32_t c = 0; c < e->asioOut.channels(); ++c)
+            FloatToPcm(e->asioOut.format(c), tmp + c, 2, bufs[c], n);
+    }
+
+    std::function<void()> AsioLost() {
+        HWND w = notifyWnd;
+        WPARAM gen = generation;
+        return [w, gen] { PostMessageW(w, WM_APP_DEVICE_STOPPED, gen, 0); };
+    }
+
+    // ASIO has no "device gone" notification: an unplugged interface usually
+    // just stops calling back. True if either ASIO side has been silent for 2 s.
+    bool Stalled(double now) {
+        if (!running) return false;
+        const uint64_t c = capFrames.load(), p = pbFrames.load();
+        if (c != seenCap) { seenCap = c; seenCapT = now; }
+        if (p != seenPb)  { seenPb = p;  seenPbT = now; }
+        return (asioIn.isOpen() && now - seenCapT > 2.0) || (asioOut.isOpen() && now - seenPbT > 2.0);
+    }
+#else
+    bool Stalled(double) { return false; }
+#endif
+
     void Stop() {
         stopping = true;
+#ifdef DM_ASIO
+        asioIn.Close();
+        asioOut.Close();
+#endif
         if (capOk) { ma_device_uninit(&cap); capOk = false; }
         if (pbOk)  { ma_device_uninit(&pb);  pbOk = false; }
         running = false;
         stopping = false;
     }
 
-    // Returns empty string on success, else an error message.
-    std::wstring Start(const ma_device_id* inId, const ma_device_id* outId, int latency) {
-        Stop();
-        const LatencyPreset& lp = kLatency[latency];
-
+    std::wstring OpenInput(const DeviceItem& in, const LatencyPreset& lp) {
+#ifdef DM_ASIO
+        if (in.asio) {
+            std::wstring err = asioIn.Open(in.clsid, 0, OnAsioIn, this, AsioLost());
+            if (!err.empty()) return L"ASIO input: " + err;
+            channels = asioIn.channels();
+            sampleRate = asioIn.sampleRate();
+            capPeriod = asioIn.bufferFrames();
+            return L"";
+        }
+#endif
         ma_device_config c = ma_device_config_init(ma_device_type_capture);
-        c.capture.pDeviceID = inId;
+        c.capture.pDeviceID = &in.id;
         c.capture.format = ma_format_f32;
         c.capture.channels = 0;              // native channel count
         c.capture.shareMode = ma_share_mode_shared;
@@ -236,9 +315,22 @@ struct Engine {
         channels = cap.capture.channels;
         sampleRate = cap.sampleRate;
         capPeriod = cap.capture.internalPeriodSizeInFrames;
+        return L"";
+    }
 
+    // Call after OpenInput: the output follows the input's sample rate.
+    std::wstring OpenOutput(const DeviceItem& out, const LatencyPreset& lp) {
+#ifdef DM_ASIO
+        if (out.asio) {
+            std::wstring err = asioOut.Open(out.clsid, sampleRate, OnAsioOut, this, AsioLost());
+            if (!err.empty()) return L"ASIO output: " + err;
+            pbPeriod = asioOut.bufferFrames();
+            outScratch.assign(size_t(pbPeriod) * 2, 0.0f);
+            return L"";
+        }
+#endif
         ma_device_config p = ma_device_config_init(ma_device_type_playback);
-        p.playback.pDeviceID = outId;
+        p.playback.pDeviceID = &out.id;
         p.playback.format = ma_format_f32;
         p.playback.channels = 2;
         p.playback.shareMode = ma_share_mode_shared;
@@ -249,13 +341,23 @@ struct Engine {
         p.notificationCallback = OnNotify;
         p.pUserData = this;
         p.wasapi.noAutoStreamRouting = MA_TRUE;
-        if (ma_device_init(&ctx, &p, &pb) != MA_SUCCESS) {
-            Stop();
+        if (ma_device_init(&ctx, &p, &pb) != MA_SUCCESS)
             return L"Could not open output device";
-        }
         pbOk = true;
         pbPeriod = (uint32_t)((uint64_t)pb.playback.internalPeriodSizeInFrames * sampleRate /
                               std::max<ma_uint32>(1, pb.playback.internalSampleRate));
+        return L"";
+    }
+
+    // Returns empty string on success, else an error message.
+    std::wstring Start(const DeviceItem& in, const DeviceItem& out, int latency) {
+        Stop();
+        ++generation;
+        const LatencyPreset& lp = kLatency[latency];
+
+        std::wstring err = OpenInput(in, lp);
+        if (err.empty()) err = OpenOutput(out, lp);
+        if (!err.empty()) { Stop(); return err; }
 
         uint32_t target = pbPeriod + (uint32_t)(lp.capFactor * capPeriod) +
                           (uint32_t)(lp.marginMs * 1e-3 * sampleRate) + 4;
@@ -263,7 +365,15 @@ struct Engine {
         rs.reset(target, sampleRate);
         scratch.assign(4096 * 2, 0.0f);
 
-        if (ma_device_start(&cap) != MA_SUCCESS || ma_device_start(&pb) != MA_SUCCESS) {
+        bool ok = true;
+        if (capOk) ok = ma_device_start(&cap) == MA_SUCCESS;
+        if (ok && pbOk) ok = ma_device_start(&pb) == MA_SUCCESS;
+#ifdef DM_ASIO
+        if (ok && in.asio) ok = asioIn.Start();
+        if (ok && out.asio) ok = asioOut.Start();
+        seenCapT = seenPbT = NowSec();
+#endif
+        if (!ok) {
             Stop();
             return L"Could not start audio";
         }
@@ -292,7 +402,7 @@ struct App {
     int dpi = 96;
     Settings st;
     Engine eng;
-    std::vector<ma_device_info> ins, outs;
+    std::vector<DeviceItem> ins, outs;
     Meter m[2];
     RECT meterRc[2]{}, scaleRc{}, statusRc{};
     std::wstring status;
@@ -311,18 +421,36 @@ static void EnumerateDevices() {
     ma_device_info *pi = nullptr, *ci = nullptr;
     ma_uint32 pn = 0, cn = 0;
     if (ma_context_get_devices(&g.eng.ctx, &pi, &pn, &ci, &cn) == MA_SUCCESS) {
-        g.outs.assign(pi, pi + pn);
-        g.ins.assign(ci, ci + cn);
+        auto add = [](std::vector<DeviceItem>& v, const ma_device_info& i) {
+            DeviceItem d;
+            d.name = Widen(i.name);
+            d.isDefault = i.isDefault != 0;
+            d.id = i.id;
+            v.push_back(d);
+        };
+        for (ma_uint32 i = 0; i < pn; ++i) add(g.outs, pi[i]);
+        for (ma_uint32 i = 0; i < cn; ++i) add(g.ins, ci[i]);
     }
+#ifdef DM_ASIO
+    // After the WASAPI devices, so DVS in WDM mode stays the first choice.
+    for (const AsioDriverEntry& e : ListAsioDrivers()) {
+        DeviceItem d;
+        d.name = L"ASIO: " + e.name;
+        d.asio = true;
+        d.clsid = e.clsid;
+        g.ins.push_back(d);
+        g.outs.push_back(d);
+    }
+#endif
 }
 
 // Fill a combo with device names; select `want` by name, else fallback.
-static void FillDeviceCombo(HWND cb, const std::vector<ma_device_info>& v, const std::wstring& want,
+static void FillDeviceCombo(HWND cb, const std::vector<DeviceItem>& v, const std::wstring& want,
                             const wchar_t* prefer) {
     SendMessageW(cb, CB_RESETCONTENT, 0, 0);
     int sel = -1, pref = -1, def = -1;
     for (size_t i = 0; i < v.size(); ++i) {
-        std::wstring n = Widen(v[i].name);
+        const std::wstring& n = v[i].name;
         SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)n.c_str());
         if (!want.empty() && n == want) sel = (int)i;
         if (prefer && pref < 0 && ContainsNoCase(n, prefer)) pref = (int)i;
@@ -368,18 +496,25 @@ static void StartAudio() {
     if (ii < 0 || ii >= (int)g.ins.size() || oi < 0 || oi >= (int)g.outs.size()) {
         g.eng.Stop();
         FillChannelCombos();
-        SetStatus(g.ins.empty() ? L"No input devices. Is Dante Virtual Soundcard running in WDM mode?"
+        SetStatus(g.ins.empty() ? L"No input devices. Is Dante Virtual Soundcard running?"
                                 : L"Select an input and an output");
+        return;
+    }
+    const DeviceItem &in = g.ins[ii], &out = g.outs[oi];
+    if (in.asio && out.asio && in.clsid == out.clsid) {
+        g.eng.Stop();
+        FillChannelCombos();
+        SetStatus(L"Input and output can't use the same ASIO driver");
         return;
     }
     g.st.inName = ComboText(g.cbIn);
     g.st.outName = ComboText(g.cbOut);
     g.eng.mono = g.st.mono != 0;
-    std::wstring err = g.eng.Start(&g.ins[ii].id, &g.outs[oi].id, g.st.latency);
+    std::wstring err = g.eng.Start(in, out, g.st.latency);
     FillChannelCombos();
     if (!err.empty()) {
         SetStatus(err + L" - retrying...");
-        SetTimer(g.wnd, IDT_RETRY, 2000, nullptr);
+        SetTimer(g.wnd, IDT_RETRY, in.asio || out.asio ? 5000 : 2000, nullptr);   // loading a driver is slow
     } else {
         SetStatus(L"Starting...");
     }
@@ -506,6 +641,7 @@ static void PaintAll(HWND hwnd) {
 
 static void OnMeterTimer() {
     double now = NowSec();
+    if (g.eng.Stalled(now)) PostMessageW(g.wnd, WM_APP_DEVICE_STOPPED, g.eng.generation, 0);
     double dt = g.lastT > 0 ? now - g.lastT : 0.033;
     g.lastT = now;
     float p[2] = {g.eng.peakL.take(), g.eng.peakR.take()};
@@ -675,7 +811,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_APP_DEVICE_STOPPED:
-        if (g.wantRun) {
+        // wp: engine generation for ASIO, 0 for WASAPI
+        if (g.wantRun && (wp == 0 || (wp == g.eng.generation && g.eng.running))) {
             g.eng.Stop();
             SetStatus(L"Audio device stopped - retrying...");
             SetTimer(hwnd, IDT_RETRY, 2000, nullptr);

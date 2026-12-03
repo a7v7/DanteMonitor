@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" width="880" height="250" role="img" aria-labelledby="title desc">
   <title id="title">Dante Monitor signal flow</title>
-  <desc id="desc">DVS feeds WASAPI capture, L/R channel selection, an SPSC FIFO, a Hermite resampler, WASAPI playback and headphones. A PI loop reads the FIFO fill level and trims the resampler step. The FIFO bridges the Dante clock and the playback device clock.</desc>
+  <desc id="desc">DVS feeds capture (WASAPI or ASIO), L/R channel selection, an SPSC FIFO, a Hermite resampler, playback (WASAPI or ASIO) and headphones. A PI loop reads the FIFO fill level and trims the resampler step. The FIFO bridges the Dante clock and the playback device clock.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
       <path d="M0 0 8 4 0 8z" fill="#475569"/>
@@ -34,12 +34,12 @@
       <rect x="460" y="188" width="84" height="44" rx="6" fill="#fef3c7" stroke="#b45309"/>
     </g>
 
-    <text x="68" y="78">DVS<tspan x="68" dy="18">(WDM)</tspan></text>
-    <text x="192" y="78">WASAPI<tspan x="192" dy="18">capture</tspan></text>
+    <text x="68" y="87">DVS</text>
+    <text x="192" y="78">Capture<tspan x="192" dy="18" font-size="12">WASAPI/ASIO</tspan></text>
     <text x="316" y="87">Pick L/R</text>
     <text x="440" y="78">SPSC<tspan x="440" dy="18">FIFO</tspan></text>
     <text x="564" y="78">Hermite<tspan x="564" dy="18">resampler</tspan></text>
-    <text x="688" y="78">WASAPI<tspan x="688" dy="18">playback</tspan></text>
+    <text x="688" y="78">Playback<tspan x="688" dy="18" font-size="12">WASAPI/ASIO</tspan></text>
     <text x="812" y="87">Headphones</text>
     <text x="502" y="215">PI loop</text>
 

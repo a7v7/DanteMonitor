@@ -7,11 +7,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Optional ASIO support. The SDK is not part of this repository.
+set(ASIOSDK_DIR "" CACHE PATH "Steinberg ASIO SDK root; leave empty to build without ASIO")
+
 if(WIN32)
   enable_language(RC)
   add_executable(DanteMonitor WIN32 src/main.cpp res/app.rc)
   target_compile_definitions(DanteMonitor PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(DanteMonitor PRIVATE comctl32 ole32 shell32)
+  if(ASIOSDK_DIR)
+    if(NOT EXISTS "${ASIOSDK_DIR}/common/iasiodrv.h")
+      message(FATAL_ERROR "ASIOSDK_DIR does not contain common/iasiodrv.h: ${ASIOSDK_DIR}")
+    endif()
+    target_compile_definitions(DanteMonitor PRIVATE DM_ASIO)
+    target_include_directories(DanteMonitor SYSTEM PRIVATE "${ASIOSDK_DIR}/common")
+    target_link_libraries(DanteMonitor PRIVATE advapi32)
+  endif()
   if(MSVC)
     target_compile_options(DanteMonitor PRIVATE /W3 /utf-8)
     # manifest is embedded via app.rc
@@ -30,3 +41,7 @@ if(NOT MSVC)
 endif()
 enable_testing()
 add_test(NAME drift_test COMMAND drift_test)
+
+# Sample format conversion used by the ASIO code (runs anywhere).
+add_executable(convert_test test/convert_test.cpp)
+add_test(NAME convert_test COMMAND convert_test)
