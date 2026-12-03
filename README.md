@@ -7,7 +7,7 @@ Version 1 only listens. Set up subscriptions (which Dante transmitter channel fe
 ## Using it
 
 1. Put DVS in **WDM** mode. In ASIO mode DVS doesn't show up in Windows' device list.
-2. Run `DanteMonitor.exe`. It picks the first input with "Dante" in its name, plus your default output.
+2. [Build](#building) and run `DanteMonitor.exe`. It picks the first input with "Dante" in its name, plus your default output.
 3. Pick the DVS receive channels for **L** and **R**. **Mono** sends L to both ears.
 4. Latency preset:
    - **Low**: 3 ms periods, minimal margin. Try this first on a good machine.
@@ -49,7 +49,7 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-MinGW cross-compile from Linux (how the included exe was built):
+MinGW cross-compile from Linux:
 ```
 cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw64.cmake
 cmake --build build-win --target DanteMonitor
