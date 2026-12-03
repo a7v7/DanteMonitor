@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" width="880" height="250" role="img" aria-labelledby="title desc">
+  <title id="title">Dante Monitor signal flow</title>
+  <desc id="desc">DVS feeds WASAPI capture, L/R channel selection, an SPSC FIFO, a Hermite resampler, WASAPI playback and headphones. A PI loop reads the FIFO fill level and trims the resampler step. The FIFO bridges the Dante clock and the playback device clock.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 8 4 0 8z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-loop" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 8 4 0 8z" fill="#b45309"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque background keeps it readable in light and dark themes -->
+  <rect width="880" height="250" rx="8" fill="#ffffff"/>
+
+  <!-- Clock domains, meeting in the middle of the FIFO -->
+  <rect x="8" y="8" width="432" height="124" fill="#dbeafe"/>
+  <rect x="440" y="8" width="432" height="124" fill="#dcfce7"/>
+
+  <g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#0f172a" text-anchor="middle">
+    <g font-size="13" font-weight="600">
+      <text x="224" y="32" fill="#1e40af">Dante / PTP clock</text>
+      <text x="656" y="32" fill="#166534">Playback device's own clock</text>
+    </g>
+
+    <g fill="#ffffff" stroke="#475569" stroke-width="1.5">
+      <rect x="18" y="52" width="100" height="60" rx="6"/>
+      <rect x="142" y="52" width="100" height="60" rx="6"/>
+      <rect x="266" y="52" width="100" height="60" rx="6"/>
+      <rect x="390" y="52" width="100" height="60" rx="6"/>
+      <rect x="514" y="52" width="100" height="60" rx="6"/>
+      <rect x="638" y="52" width="100" height="60" rx="6"/>
+      <rect x="762" y="52" width="100" height="60" rx="6"/>
+      <rect x="460" y="188" width="84" height="44" rx="6" fill="#fef3c7" stroke="#b45309"/>
+    </g>
+
+    <text x="68" y="78">DVS<tspan x="68" dy="18">(WDM)</tspan></text>
+    <text x="192" y="78">WASAPI<tspan x="192" dy="18">capture</tspan></text>
+    <text x="316" y="87">Pick L/R</text>
+    <text x="440" y="78">SPSC<tspan x="440" dy="18">FIFO</tspan></text>
+    <text x="564" y="78">Hermite<tspan x="564" dy="18">resampler</tspan></text>
+    <text x="688" y="78">WASAPI<tspan x="688" dy="18">playback</tspan></text>
+    <text x="812" y="87">Headphones</text>
+    <text x="502" y="215">PI loop</text>
+
+    <g font-size="13" fill="#92400e">
+      <text x="430" y="166" text-anchor="end">fill level</text>
+      <text x="574" y="166" text-anchor="start">step trim</text>
+    </g>
+  </g>
+
+  <g fill="none" stroke="#475569" stroke-width="1.5">
+    <path d="M118 82H142" marker-end="url(#arrow)"/>
+    <path d="M242 82H266" marker-end="url(#arrow)"/>
+    <path d="M366 82H390" marker-end="url(#arrow)"/>
+    <path d="M490 82H514" marker-end="url(#arrow)"/>
+    <path d="M614 82H638" marker-end="url(#arrow)"/>
+    <path d="M738 82H762" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="none" stroke="#b45309" stroke-width="1.5">
+    <path d="M440 112V210H460" marker-end="url(#arrow-loop)"/>
+    <path d="M544 210H564V112" marker-end="url(#arrow-loop)"/>
+  </g>
+</svg>

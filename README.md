@@ -28,11 +28,7 @@ In WDM mode, Windows shared mode sees as many channels as DVS presents to Window
 
 ## How it works
 
-```
-DVS (WDM, Dante/PTP clock) ── WASAPI capture ──► pick L/R ─► SPSC FIFO ─► Hermite resampler ─► WASAPI playback ── headphones (own clock)
-                                                                ▲                │
-                                                                └── PI loop on ◄─┘ fill level
-```
+![Signal flow: DVS, WASAPI capture, L/R selection, FIFO, Hermite resampler, WASAPI playback, headphones. A PI loop reads the FIFO fill level and trims the resampler step.](docs/signal-flow.svg)
 
 - Both devices go through WASAPI shared mode via [miniaudio](https://miniaud.io) (single header, included).
 - The two clocks are unrelated. The playback side pulls through a 4-point Hermite interpolator whose step is trimmed by a critically damped PI loop, with a bandwidth of about 0.01 Hz and a limit of ±2000 ppm. The loop holds the FIFO at a target fill level. It works like a UAC2 async feedback endpoint, but on the host side.
@@ -70,4 +66,5 @@ Compile with `-DDM_DEBUG` to write a per-frame `dm_debug.log` (FIFO fill, target
 | `src/monitor_core.h` | SPSC ring, drift-correcting resampler, peak accumulator (platform-independent) |
 | `test/drift_test.cpp` | Off-target simulation test for the core |
 | `res/` | Icon, manifest (common controls v6, DPI aware), version info |
+| `docs/` | Signal flow drawing used in this README |
 | `miniaudio.h` | miniaudio 0.11.25 (public domain / MIT-0) |
